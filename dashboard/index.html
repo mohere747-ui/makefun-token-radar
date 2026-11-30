@@ -3,7 +3,7 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <title>Token Launch Radar · v7 dashboard</title>
+  <title>Token Launch Radar · costed pre-token board</title>
   <link rel="stylesheet" href="app.css">
 </head>
 <body>
@@ -22,10 +22,12 @@
   </header>
 
   <main>
-    <!-- Every figure here is filled from window.RADAR by renderKpis() in app.js. -->
+    <!-- Every figure below is measured from this snapshot. -->
     <section class="kpis" id="kpis" aria-label="Snapshot, coverage and validation figures"></section>
 
-    <!-- Every cell here is computed at runtime from window.RADAR by boardIntegrity() in model.js. -->
+    <section class="lanes" id="lanes" aria-label="How the snapshot divides into trading tokens and pre-token protocols"></section>
+
+    <!-- Each check below is recomputed from the same snapshot on every page load. -->
     <section class="integrity" id="integrity" aria-label="Board integrity checks"></section>
 
     <section class="controls" aria-label="Sort and filter">
@@ -58,7 +60,7 @@
             <tr>
               <th class="num">#</th><th>Protocol</th><th class="num">Age</th>
               <th class="num">Launch odds · 30d</th><th class="num">Implied value</th>
-              <th class="num">Verdict · net $/h</th>
+              <th class="num">Verdict · cash · hold</th>
             </tr>
           </thead>
           <tbody id="board-body"></tbody>
@@ -69,11 +71,10 @@
       <aside class="detail" id="detail" aria-live="polite"></aside>
     </div>
 
-    <!-- The fitted equation, the rejected terms, the noise control and their measured scores, from model.js. -->
+    <!-- The fitted equation, the rejected terms, the noise control and their measured scores. -->
     <section class="proof" id="model-note" aria-label="Model and validation proof"></section>
   </main>
 
-  <!-- data.js is emitted next to this page in the output bundle; ../data.js is the local fallback. -->
   <script src="data.js"></script>
   <script src="../data.js"></script>
   <script src="model.js"></script>

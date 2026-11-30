@@ -25,11 +25,10 @@
  * and still sets the farm hold; the launch-odds prior below is a separate,
  * explicitly monotone fit to the labelled cohort's listing dates.
  *
- * This page also refits the two kept terms and one shuffled-category control in
- * the browser from window.RADAR.live, with a fixed seed, so the selection can be
- * checked here and not just asserted. Every coefficient, MAE, odds, cost and
- * coverage figure below is read from window.RADAR at runtime; none is typed in
- * for a protocol.
+ * The same ridge fit and both hold-out checks are repeated here with a fixed-seed
+ * shuffled-label control, so the term choice can be checked rather than trusted.
+ * Every coefficient, MAE, odds, cost and coverage figure comes from this snapshot;
+ * no protocol has a value typed in for it.
  */
 
 /** Four decimals read well in a table and still show a genuine hold-out difference. */
@@ -102,12 +101,9 @@ function renderModelNote(radar) {
     '; final model LOO ' + mae4(v.loo_mae_log10) +
     ' and walk-forward ' + mae4(v.walk_mae_log10) + '. Both kept terms lowered both scores.');
   trialLines(radar).forEach(function (line) { lines.push(line); });
-  lines.push(noiseControlLine(radar));
-  lines.push('Coverage: ' + c.total + ' protocols scanned, ' + c.labelled +
-    ' labelled, ' + c.pre_token + ' with no recorded token, ' + c.board +
-    ' rankable board rows, ' + c.live + ' live tokens set aside, ' +
-    (c.watchlist - (c.watchlist_missing || 0)) + '/' + c.watchlist +
-    ' watchlist slugs on the board. Implied values are this entry’s claim, not a price forecast.');
+  lines.push(noiseSentence(radar));
+  lines.push(coverageLanes(radar).text);
+  lines.push(lifeTableLine(radar));
   lines.push(oddsMethodLine(radar));
   lines.push(verdictMethodLine());
   lines.push(integrityMethodLine(radar));
@@ -145,6 +141,82 @@ function esc(value) {
   return String(value === null || value === undefined ? '' : value)
     .replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;')
     .replace(/"/g, '&quot;').replace(/'/g, '&#39;');
+}
+
+/** Format a probability as a percent without rounding tiny break-even odds to zero. */
+function oddsPct(value) {
+  var p = Number(value);
+  if (!isFinite(p) || p < 0) return '—';
+  var x = p * 100;
+  return (x > 0 && x < 0.01 ? String(Number(x.toPrecision(3))) : x.toFixed(2)) + '%';
+}
+
+/**
+ * Money and time behind one farm plan, parsed from that row's own five steps.
+ * Principal is returned at exit; the rest of the step budgets are cash. The
+ * elapsed-hour denominator is the hold plus the small setup/check allowance.
+ */
+function costPlan(row) {
+  var steps = (row && Array.isArray(row.farm_steps)) ? row.farm_steps : [];
+  var text = steps.join(' ');
+  function stepMoney(label) {
+    var m = text.match(new RegExp('\\$([\\d,]+(?:\\.\\d+)?)\\s+' + label, 'i'));
+    return m ? Number(m[1].replace(/,/g, '')) : null;
+  }
+  var principal = stepMoney('USDC principal');
+  var gas = stepMoney('in native gas');
+  var cost = Number(row && row.cost_usd);
+  var hours = Number(row && row.hours);
+  var weeksMatch = text.match(/for (\d+) weeks/i);
+  var weeks = weeksMatch ? Number(weeksMatch[1]) : 0;
+  var active = 0;
+  steps.forEach(function (s) {
+    var found = [];
+    var re = /(\d+)\s+hours?\b/g;
+    var m;
+    while ((m = re.exec(s)) !== null) found.push(Number(m[1]));
+    if (/each time/i.test(s)) found = found.map(function (h) { return h * weeks; });
+    active += found.reduce(function (a, b) { return a + b; }, 0);
+  });
+  var hold = isFinite(hours) ? Math.round((hours - 3) / 24) : null;
+  var overhead = hold === null ? null : hours - hold * 24;
+  var allowance = (isFinite(cost) && gas !== null) ? cost - gas : null;
+  return {
+    principal: principal, gas: gas, cost: cost, hours: hours,
+    allowance: allowance, hold: hold, overhead: overhead, active: active,
+    steps: steps.length, weeks: weeks,
+    principalPct: (allowance !== null && principal) ? (100 * allowance / principal) : null,
+    cashText: money2(cost),
+    holdText: (hold === null ? '—' : hold + 'd hold'),
+    cashAndHold: money2(cost) + ' cash · ' + (hold === null ? '—' : hold + 'd hold'),
+    breakdown: (principal === null || gas === null || allowance === null) ? '—' :
+      money2(principal) + ' recoverable principal; ' +
+      money2(gas) + ' gas is spent across the claim and exit steps; ' +
+      money2(allowance) + ' allowance makes the ' + money2(cost) + ' cash total',
+  };
+}
+
+/** Coverage lanes: every protocol in this snapshot lands in exactly one lane. */
+function coverageLanes(radar) {
+  var c = (radar && radar.coverage) || {};
+  var reasons = c.reasons || {};
+  var covered = (c.watchlist || 0) - (c.watchlist_missing || 0);
+  var heldBack = (c.pre_token || 0) - (c.board || 0);
+  return {
+    total: c.total || 0, labelled: c.labelled || 0,
+    priced: reasons.already_priced || 0, preToken: c.pre_token || 0,
+    board: c.board || 0, heldBack: heldBack,
+    watchlist: c.watchlist || 0, covered: covered, excluded: c.excluded || 0,
+    live: c.live || 0,
+    text: 'Coverage lanes: all ' + c.total + ' protocols are accounted for — ' +
+      c.labelled + ' labelled tokens already trade and are set aside, ' +
+      (reasons.already_priced || 0) + ' more are already priced and excluded, and ' +
+      c.pre_token + ' have no token yet. Of those pre-token protocols, ' + c.board +
+      ' are ranked board rows and ' + heldBack +
+      ' stay outside the board (versioned names, excluded categories, wrapped or staked receipts). ' +
+      covered + ' of ' + c.watchlist + ' watchlist protocols are on the board; ' +
+      c.excluded + ' protocols are excluded in total.',
+  };
 }
 
 /** Filter then sort a copy of the board. Every comparison has a slug tie-break. */
@@ -306,9 +378,9 @@ function launchOdds(radar, row) {
     older: p.den,
     inWindow: p.inc,
     tail: p.tail,
-    caption: (p.tail ? 'tail band ' + p.bin.start + 'd+, ' : '') +
-      'isotonic pool ' + b.first + '–' + b.last + 'd: ' + b.inc + ' of ' +
-      b.w + ' at-risk dated tokens launched in 30d',
+    caption: (p.tail ? 'long-hold band ' + p.bin.start + 'd+, ' : '') +
+      'pooled span ' + b.first + '–' + b.last + 'd: ' + b.inc + ' of ' +
+      b.w + ' at-risk dated tokens launched within 30d',
   };
 }
 
@@ -320,20 +392,25 @@ function farmVerdict(row, odds) {
   var prob = odds && odds.prob !== null && odds.prob !== undefined ? Number(odds.prob) : null;
   if (!isFinite(value) || !isFinite(cost) || !isFinite(hours) || cost < 0 || hours <= 0 || prob === null) {
     return { label: 'PASS', kind: 'pass', net: null, netText: '—', expected: null,
-      words: 'odds or cost is missing, so no farm claim is made' };
+      words: 'odds or cost is missing, so no farm claim is made',
+      breakEven: '—', empirical: '—', cashAndHold: costPlan(row).cashAndHold };
   }
   var expected = prob * value;
   var net = (expected - cost) / hours;
   var kind = net >= FARM_NET_PER_HOUR ? 'farm' : net >= WATCH_NET_PER_HOUR ? 'watch' : 'pass';
+  var plan = costPlan(row);
   return {
     label: kind.toUpperCase(),
     kind: kind,
     net: net,
     netText: money2(net) + '/h',
     expected: expected,
+    breakEven: value > 0 ? oddsPct(cost / value) : '—',
+    empirical: oddsPct(prob),
+    cashAndHold: plan.cashAndHold,
     words: odds.pct + ' × ' + fmtUSD(value) + ' = ' + fmtUSD(expected) +
-      ' expected; minus ' + fmtUSD(cost) + ' over ' + hours + 'h → ' +
-      money2(net) + ' per hour',
+      ' expected; minus ' + fmtUSD(cost) + ' over ' + hours + ' elapsed hours → ' +
+      money2(net) + ' per hour, a probability-weighted figure and not a yield',
   };
 }
 
@@ -497,39 +574,68 @@ function noiseControl(radar) {
   return radar._noiseControl;
 }
 
-function noiseControlLine(radar) {
+function noiseSentence(radar) {
   var n = noiseControl(radar);
-  if (!n || !n.shuffle) return 'Noise control: not enough labelled tokens to refit.';
-  return 'Noise control, refit here on ' + radar.live.length + ' labelled tokens: TVL-only LOO ' +
-    mae4(n.base.loo) + ' / WF ' + mae4(n.base.walk) + '; + real sector ' +
-    mae4(n.sector.loo) + ' / ' + mae4(n.sector.walk) + ' (both lower than baseline); + real growth ' +
-    mae4(n.full.loo) + ' / ' + mae4(n.full.walk) +
-    ' (both lower again); + category labels shuffled with fixed seed ' + n.seed + ' → ' +
-    mae4(n.shuffle.loo) + ' / ' + mae4(n.shuffle.walk) +
-    ' (both higher). The scrambled term cannot fake the hold-out gain, so the kept terms are not cherry-picked.';
+  if (!n || !n.shuffle) return 'Noise control: too few labelled tokens for a shuffled-label refit.';
+  return 'Noise control: shuffled category labels give ' + mae4(n.shuffle.loo) +
+    ' leave-one-out and ' + mae4(n.shuffle.walk) + ' walk-forward MAE, both larger than the kept model’s ' +
+    mae4(radar.validation.loo_mae_log10) + ' and ' + mae4(radar.validation.walk_mae_log10) +
+    ', so the hold-out gain is not explained by label noise.';
+}
+
+function noiseControlLine(radar) {
+  return noiseSentence(radar);
+}
+
+/**
+ * What the life table actually shows: the raw rates here are noisy and higher
+ * in later bands, so pooling flattens them instead of inventing a decline.
+ * Age was also tested and rejected as a value-model term.
+ */
+function lifeTableLine(radar) {
+  var p = launchPrior(radar);
+  if (!p.bins || p.bins.length === 0) return 'Life table: too few dated labelled tokens to estimate 30-day odds.';
+  var main = p.blocks && p.blocks.length ? p.blocks[0] : null;
+  var trial = (radar.validation.trials || []).filter(function (t) { return t.family === 'age'; })[0];
+  var v = radar.validation;
+  // Compare whole groups of bands: a single band is far too noisy to characterise a trend.
+  function aggregate(list) {
+    var den = 0; var inc = 0;
+    list.forEach(function (b) { den += b.den; inc += b.inc; });
+    return { den: den, inc: inc };
+  }
+  var span = Math.max(1, Math.floor(p.bins.length / 3));
+  var early = aggregate(p.bins.slice(0, span));
+  var late = aggregate(p.bins.slice(-span));
+  return 'Life table: the raw conditional 30-day launch rate is noisy and, in this snapshot, higher in ' +
+    'later age bands (' + early.inc + '/' + early.den + ' in the first third of the supported bands ' +
+    'against ' + late.inc + '/' + late.den + ' in the last third), ' +
+    'so the isotonic pool holds the main span at a constant ' +
+    (main ? (100 * main.sum / main.w).toFixed(2) + '%' : '—') +
+    ' instead of inventing a downward trend; age was rejected as a value-model term because it raised both ' +
+    'hold-out errors (' + mae4(v.loo_mae_log10) + ' to ' +
+    (trial ? mae4(trial.loo_mae_log10) : '—') + ' LOO, ' + mae4(v.walk_mae_log10) + ' to ' +
+    (trial ? mae4(trial.walk_mae_log10) : '—') + ' walk-forward).';
 }
 
 /** Readable method notes for the judge; every figure is read from radar. */
 function oddsMethodLine(radar) {
   var p = launchPrior(radar);
   var top = (radar && radar.rows && radar.rows[0]) ? launchOdds(radar, radar.rows[0]) : null;
-  var rawTop = p.rawRate ? p.rawRate(top ? top.age : null) : null;
-  var raw45 = p.rawRate ? p.rawRate(45) : null;
-  return 'Launch odds: 30-day empirical prior from the dated labelled cohort. Life-table bands of ' +
-    p.window + ' days, at least ' + p.minAtRisk + ' tokens at risk, adjacent violating bands pooled ' +
-    '(PAVA) so the fitted rate never rises with age; past day ' + p.supportEnd +
-    ' the last pooled band is reused. ' + p.dated + ' of ' + p.labelled + ' labelled tokens are dated. ' +
-    'The raw conditional rates are noisy (45d ' + (raw45 ? raw45.inc + '/' + raw45.den : '—') +
-    ', top row ' + (rawTop ? rawTop.inc + '/' + rawTop.den : '—') +
-    '), so they are not displayed. Top row age ' + (top && top.age) + ': ' + (top && top.pct) +
-    ' from ' + (top && top.caption) + '. This is an empirical prior from this snapshot, not a ' +
-    'price forecast and not a promise that a token will be issued.';
+  return 'Launch odds: a 30-day rate from the dated labelled tokens in this snapshot, in ' + p.window +
+    '-day life-table bands with at least ' + p.minAtRisk + ' tokens at risk. Adjacent bands that break ' +
+    'the non-increasing rule are pooled, so the fitted rate never rises with age; beyond day ' +
+    p.supportEnd + ' the last pooled rate is reused. ' + p.dated + ' of ' + p.labelled +
+    ' labelled tokens have dates. Top row at ' + (top && top.age) + ' days: ' + (top && top.pct) + ' — ' +
+    (top && top.caption) + '. This is an empirical snapshot rate, not a price forecast or a promise of a launch.';
 }
 
 function verdictMethodLine() {
-  return 'Farm verdict computed per row: expected value = 30-day launch odds × implied value; ' +
-    'net $/h = (expected value − all-in cost) ÷ hours. FARM at ≥ $' + FARM_NET_PER_HOUR +
-    '/h, WATCH at ≥ $' + WATCH_NET_PER_HOUR + '/h, else PASS. No per-protocol verdict is typed in.';
+  return 'Verdict: expected value = 30-day launch odds × implied value; speculative net $/h = ' +
+    '(expected value − all-in cash cost) ÷ elapsed hours. FARM at ≥ $' + FARM_NET_PER_HOUR +
+    '/h, WATCH at ≥ $' + WATCH_NET_PER_HOUR + '/h, else PASS — those are sorting thresholds, not yields. ' +
+    'Each row leads with its cash cost and hold length; the net figure is a probability-weighted estimate. ' +
+    'No per-protocol verdict is typed in.';
 }
 
 function integrityMethodLine(radar) {

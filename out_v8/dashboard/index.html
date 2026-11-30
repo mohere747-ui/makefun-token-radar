@@ -1,0 +1,83 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Token Launch Radar · costed pre-token board</title>
+  <link rel="stylesheet" href="app.css">
+</head>
+<body>
+  <header class="topbar">
+    <div class="brand">
+      <span class="mark" aria-hidden="true">◎</span>
+      <div>
+        <h1>Token Launch Radar</h1>
+        <p id="subtitle">Loading snapshot…</p>
+      </div>
+    </div>
+    <div class="badges">
+      <span class="badge" id="model-badge">loading…</span>
+      <span class="badge quiet" id="asof-badge">—</span>
+    </div>
+  </header>
+
+  <main>
+    <!-- Every figure below is measured from this snapshot. -->
+    <section class="kpis" id="kpis" aria-label="Snapshot, coverage and validation figures"></section>
+
+    <section class="lanes" id="lanes" aria-label="How the snapshot divides into trading tokens and pre-token protocols"></section>
+
+    <!-- Each check below is recomputed from the same snapshot on every page load. -->
+    <section class="integrity" id="integrity" aria-label="Board integrity checks"></section>
+
+    <section class="controls" aria-label="Sort and filter">
+      <label>Sort:
+        <select id="sort">
+          <option value="implied" selected>implied value ▾</option>
+          <option value="tvl">TVL ▾</option>
+          <option value="change">7d change ▾</option>
+          <option value="age">age ▾</option>
+          <option value="name">name ▾</option>
+          <option value="rank">rank ▾</option>
+          <option value="odds">launch odds ▾</option>
+          <option value="verdict">verdict ▾</option>
+        </select>
+      </label>
+      <label>Filter:
+        <select id="sector"><option value="">All sectors ▾</option></select>
+      </label>
+      <label class="check"><input type="checkbox" id="watchlist"> Watchlist only</label>
+      <label class="search">Search:
+        <input id="search" type="search" placeholder="protocol, slug or chain" autocomplete="off">
+      </label>
+      <span class="count" id="count">0 rows</span>
+    </section>
+
+    <div class="layout">
+      <section class="board" aria-label="Ranked pre-token board">
+        <table>
+          <thead>
+            <tr>
+              <th class="num">#</th><th>Protocol</th><th class="num">Age</th>
+              <th class="num">Launch odds · 30d</th><th class="num">Implied value</th>
+              <th class="num">Verdict · cash · hold</th>
+            </tr>
+          </thead>
+          <tbody id="board-body"></tbody>
+        </table>
+        <div class="footer" id="board-footer"></div>
+      </section>
+
+      <aside class="detail" id="detail" aria-live="polite"></aside>
+    </div>
+
+    <!-- The fitted equation, the rejected terms, the noise control and their measured scores. -->
+    <section class="proof" id="model-note" aria-label="Model and validation proof"></section>
+  </main>
+
+  <script src="data.js"></script>
+  <script src="../data.js"></script>
+  <script src="model.js"></script>
+  <script src="app.js"></script>
+</body>
+</html>
