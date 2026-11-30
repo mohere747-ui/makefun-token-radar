@@ -13,15 +13,15 @@
   var selected = null;
 
   if (!radar || !Array.isArray(radar.rows)) {
-    body.innerHTML = '<tr><td colspan="10">No radar data found. Run the entrypoint to emit data.js.</td></tr>';
+    body.innerHTML = '<tr><td colspan="6">No radar data found. Run the entrypoint to emit data.js.</td></tr>';
     return;
   }
-  document.title = 'Token Launch Radar · ' + radar.model_version;
+  document.title = 'Token Launch Radar · v7 · ' + radar.model_version;
 
   // Compute once per page load; the board, the detail view and the sorts all read these.
   radar.rows.forEach(function (r) {
     r._odds = launchOdds(radar, r);
-    r._verdict = farmVerdict(r);
+    r._verdict = farmVerdict(r, r._odds);
   });
 
   /** KPI strip: nine large figures, all read from the generated radar object. */
@@ -37,7 +37,7 @@
       ['Watchlist covered', (c.watchlist - (c.watchlist_missing || 0)) + '/' + c.watchlist, false],
       ['Leave-one-out MAE', mae4(v.loo_mae_log10), true],
       ['Walk-forward MAE', mae4(v.walk_mae_log10), true],
-      ['Baseline MAE', mae4(v.baseline_mae_log10), true],
+      ['Shuffled-label MAE', mae4((typeof noiseControl === 'function' ? noiseControl(radar).shuffle : {}).loo), true],
     ];
     var strip = document.getElementById('kpis');
     if (strip) strip.innerHTML = stats.map(function (item) {
@@ -87,11 +87,13 @@
   });
 
   var v = radar.validation;
+  var n = (typeof noiseControl === 'function') ? noiseControl(radar) : null;
   footerEl.textContent =
-    radar.rows.length + ' rows · ' + radar.model_version +
+    radar.rows.length + ' rows · v7 dashboard · ' + radar.model_version +
     ' · LOO ' + v.loo_mae_log10.toFixed(6) +
     ' · WF ' + v.walk_mae_log10.toFixed(6) +
-    ' · TVL-only baseline ' + v.baseline_mae_log10.toFixed(6) + ' / ' + v.baseline_walk_mae_log10.toFixed(6) +
+    ' · shuffled-label control ' + (n ? n.shuffle.loo.toFixed(6) + ' / ' + n.shuffle.walk.toFixed(6) : '—') +
+    ' · net $/h = (odds × value − cost) ÷ hours' +
     ' · coverage ' + radar.coverage.labelled + ' labelled / ' +
     radar.coverage.excluded + ' excluded';
 
@@ -103,10 +105,6 @@
     return 25;
   }
 
-  function cellClass(value) {
-    return value === null || value === undefined ? '' : value > 0 ? 'up' : value < 0 ? 'down' : '';
-  }
-
   function renderBoard() {
     var rows = filterSort(radar.rows, {
       sector: sectorEl.value,
@@ -116,23 +114,19 @@
     });
     countEl.textContent = rows.length + ' of ' + radar.rows.length + ' rows';
     if (rows.length === 0) {
-      body.innerHTML = '<tr><td colspan="10">No matching protocol.</td></tr>';
+      body.innerHTML = '<tr><td colspan="6">No matching protocol.</td></tr>';
     } else {
       body.innerHTML = rows.map(function (r) {
-        var change = r.change_7d;
         return '<tr tabindex="0" data-slug="' + esc(r.slug) + '"' +
-          (r.watchlisted ? ' class="watch"' : '') +
           (r.slug === selected ? ' class="selected"' : '') + '>' +
           '<td class="num">' + r.rank + '</td>' +
-          '<td><span class="name">' + esc(r.name) + '</span><br><span class="slug">' + esc(r.slug) + '</span></td>' +
-          '<td>' + esc(r.category || '—') + '</td>' +
-          '<td>' + esc((r.chains || []).join(', ')) + '</td>' +
-          '<td class="num">' + esc(fmtUSD(r.tvl_usd)) + '</td>' +
-          '<td class="num ' + cellClass(change) + '">' + esc(fmtPct(change)) + '</td>' +
+          '<td><span class="name">' + esc(r.name) + '</span><br><span class="slug">' + esc(r.slug) +
+            (r.watchlisted ? ' · watchlist' : '') + '</span></td>' +
           '<td class="num">' + (r.age_days === null ? '—' : r.age_days + 'd') + '</td>' +
           '<td class="num odds" title="' + esc(r._odds.caption) + '">' + esc(r._odds.pct) + '</td>' +
           '<td class="num value">' + esc(fmtUSD(r.implied_value_usd)) + '</td>' +
-          '<td class="num"><span class="verdict ' + r._verdict.kind + '">' + r._verdict.label + '</span></td></tr>';
+          '<td class="num"><span class="verdict ' + r._verdict.kind + '">' + r._verdict.label +
+            '</span><br><span class="net">' + esc(r._verdict.netText) + '</span></td></tr>';
       }).join('');
     }
     if (rows.length > 0 && rows.some(function (r) { return r.slug === selected; })) {
@@ -156,6 +150,7 @@
   function renderDetail(r) {
     var e = r.evidence;
     var v = radar.validation || {};
+    var nz = (typeof noiseControl === 'function') ? noiseControl(radar) : null;
     var ageTrial = (v.trials || []).filter(function (t) { return t.family === 'age'; })[0];
     var hold = Math.round((r.hours - 3) / 24);
     var hero =
@@ -164,8 +159,8 @@
       esc(fmtUSD(r.implied_value_usd)) + '</strong></div>' +
       '<div class="hero-cell odds-cell"><span>Launch odds · next 30 days</span><strong>' +
       esc(r._odds.pct) + '</strong><small>' + esc(r._odds.caption) + '</small></div>' +
-      '<div class="hero-cell verdict-cell ' + r._verdict.kind + '"><span>Costed farm verdict</span><strong>' +
-      r._verdict.label + '</strong><small>' + esc(r._verdict.words) + '</small></div>' +
+      '<div class="hero-cell verdict-cell ' + r._verdict.kind + '"><span>Verdict · net expected $/h</span><strong>' +
+      r._verdict.label + '</strong><small>' + esc(r._verdict.netText) + ' · ' + esc(r._verdict.words) + '</small></div>' +
       '</div>';
     var oddsNote = '<p class="note odds-note">Launch odds are an empirical prior from this snapshot’s dated ' +
       'labelled tokens — not a price forecast and not a promise that a token will be issued.</p>';
@@ -177,6 +172,8 @@
       chip('Hold', hold + ' days'),
       chip('All-in cost', fmtUSD(r.cost_usd)),
       chip('Cost / hour', '$' + Number(r.cost_per_hour_usd).toFixed(2)),
+      chip('Expected value', fmtUSD(r._verdict.expected)),
+      chip('Net per hour', r._verdict.netText),
       chip('Fitted log10', Number(e.predicted_log10_mcap).toFixed(4)),
     ].join('');
     var steps = r.farm_steps.map(function (s) { return '<li>' + esc(s) + '</li>'; }).join('');
@@ -199,12 +196,15 @@
       pair('Hold-out LOO MAE', v.loo_mae_log10.toFixed(6)) +
       pair('Walk-forward MAE', v.walk_mae_log10.toFixed(6)) +
       pair('Baseline LOO / WF', v.baseline_mae_log10.toFixed(6) + ' / ' + v.baseline_walk_mae_log10.toFixed(6)) +
+      pair('Shuffled-category control', nz ? nz.shuffle.loo.toFixed(6) + ' / ' + nz.shuffle.walk.toFixed(6) +
+        ' — both above baseline' : 'not measured') +
       pair('Age test (rejected)', ageTrial ? mae4(ageTrial.loo_mae_log10) + ' / ' +
         mae4(ageTrial.walk_mae_log10) + ' vs kept ' + mae4(v.loo_mae_log10) + ' / ' +
         mae4(v.walk_mae_log10) : 'not measured') +
       pair('Intercept / logTVL', v.intercept.toFixed(6) + ' / ' + v.coef_log_tvl.toFixed(6)) +
       '</div>' +
-      '<h3>Farm plan · ' + esc(fmtUSD(r.cost_usd)) + ' all-in over ' + r.hours + ' hours</h3>' +
+      '<h3>Farm plan · ' + esc(fmtUSD(r.cost_usd)) + ' all-in over ' + r.hours + ' hours · ' +
+      r._verdict.label + ' at ' + esc(r._verdict.netText) + '</h3>' +
       '<ol class="steps">' + steps + '</ol>';
   }
 

@@ -3,7 +3,7 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <title>Token Launch Radar · snapshot-fitted</title>
+  <title>Token Launch Radar · v7 dashboard</title>
   <link rel="stylesheet" href="app.css">
 </head>
 <body>
@@ -56,10 +56,9 @@
         <table>
           <thead>
             <tr>
-              <th class="num">#</th><th>Protocol</th><th>Sector</th><th>Chains</th>
-              <th class="num">TVL</th><th class="num">7d</th><th class="num">Age</th>
-              <th class="num">Launch odds (30d)</th><th class="num">Implied value</th>
-              <th class="num">Verdict</th>
+              <th class="num">#</th><th>Protocol</th><th class="num">Age</th>
+              <th class="num">Launch odds · 30d</th><th class="num">Implied value</th>
+              <th class="num">Verdict · net $/h</th>
             </tr>
           </thead>
           <tbody id="board-body"></tbody>
@@ -70,7 +69,7 @@
       <aside class="detail" id="detail" aria-live="polite"></aside>
     </div>
 
-    <!-- The fitted equation, the rejected terms and their measured scores, from model.js. -->
+    <!-- The fitted equation, the rejected terms, the noise control and their measured scores, from model.js. -->
     <section class="proof" id="model-note" aria-label="Model and validation proof"></section>
   </main>
 

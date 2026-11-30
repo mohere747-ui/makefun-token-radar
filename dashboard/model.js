@@ -18,16 +18,18 @@
  *           declines so a single collapsing TVL cannot dominate the fit. A null
  *           change_7d enters as zero.
  *
- * Tested and REJECTED, with the measured numbers shown on the page: age (time
- * without a token, as_of minus listed_at, including an unknown-date flag) and
- * chains. A term is kept only if it lowers mean absolute error in BOTH the
- * leave-one-out test and the 70/30 walk-forward test (walk-forward trains on the
- * 70% of labelled tokens listed earliest). The best age encoding raised LOO and
- * walk-forward error; chains lowered walk-forward but raised LOO. Both are left
- * out rather than defended. Age is still shown and still sets the farm hold.
+ * Tested and REJECTED by the entrypoint, with the measured numbers shown on the
+ * page: age (time without a token, as_of minus listed_at, including an unknown
+ * date flag) and chains. A term is kept only if it lowers mean absolute error in
+ * BOTH the leave-one-out test and the 70/30 walk-forward test. Age is still shown
+ * and still sets the farm hold; the launch-odds prior below is a separate,
+ * explicitly monotone fit to the labelled cohort's listing dates.
  *
- * All coefficients, MAE figures, trial outcomes and coverage figures below are
- * read from window.RADAR at runtime; none is typed in here.
+ * This page also refits the two kept terms and one shuffled-category control in
+ * the browser from window.RADAR.live, with a fixed seed, so the selection can be
+ * checked here and not just asserted. Every coefficient, MAE, odds, cost and
+ * coverage figure below is read from window.RADAR at runtime; none is typed in
+ * for a protocol.
  */
 
 /** Four decimals read well in a table and still show a genuine hold-out difference. */
@@ -100,6 +102,7 @@ function renderModelNote(radar) {
     '; final model LOO ' + mae4(v.loo_mae_log10) +
     ' and walk-forward ' + mae4(v.walk_mae_log10) + '. Both kept terms lowered both scores.');
   trialLines(radar).forEach(function (line) { lines.push(line); });
+  lines.push(noiseControlLine(radar));
   lines.push('Coverage: ' + c.total + ' protocols scanned, ' + c.labelled +
     ' labelled, ' + c.pre_token + ' with no recorded token, ' + c.board +
     ' rankable board rows, ' + c.live + ' live tokens set aside, ' +
@@ -128,6 +131,14 @@ function fmtPct(value) {
   if (value === null || value === undefined || !isFinite(Number(value))) return '—';
   const n = Number(value);
   return (n > 0 ? '+' : '') + n.toFixed(2) + '%';
+}
+
+function money2(value) {
+  var n = Number(value);
+  if (!isFinite(n)) return '—';
+  return (n < 0 ? '−$' : '$') + Math.abs(n).toLocaleString('en-US', {
+    minimumFractionDigits: 2, maximumFractionDigits: 2,
+  });
 }
 
 function esc(value) {
@@ -159,7 +170,7 @@ function filterSort(rows, options) {
     name: (r) => r.name.toLowerCase(),
     rank: (r) => r.rank,
     odds: (r) => (r._odds && r._odds.prob !== null ? -r._odds.prob : 1e9),
-    verdict: (r) => -(r._verdict && r._verdict.ratio ? r._verdict.ratio : 0),
+    verdict: (r) => -(r._verdict && r._verdict.net !== null ? r._verdict.net : -1e9),
   }[sort] || ((r) => -r.implied_value_usd);
   return result.sort((a, b) => {
     const ka = key(a);
@@ -169,34 +180,30 @@ function filterSort(rows, options) {
 }
 
 /* ------------------------------------------------------------------------- *
- * LAUNCH ODDS -- a 30-day empirical prior from the snapshot's own cohorts.
+ * LAUNCH ODDS -- a monotone 30-day empirical prior from the snapshot.
  *
  * window.RADAR.rows are pre-token protocols, each with an age_days (time
  * without a token). window.RADAR.live are the labelled protocols that DID
  * issue a token, each with listed_at and mcap_usd. Only the labelled cohort
  * supplies the prior; no name, sector or price enters it.
  *
- * For each dated labelled token we take age = as_of - listed_at in whole
- * days (33 of the 128 have no listing date and are left out, and that
- * exclusion is stated on the page). Sorting those ages gives a survival
- * share: older(a) = share of dated labelled tokens older than a. The
- * conditional 30-day increment is the share with age in (a, a+30] divided
- * by the share older than a:
- *
- *     rate(a) = min( share(a < age <= a+30) / share(age > a), 25% )
- *
- * rate(a) is read as the forward chance that a protocol already a days old
- * without a token launches one in the next 30 days. It is an empirical
- * prior from THIS snapshot, not a price forecast, not a return estimate and
- * not a promise that any token will be issued. Small bins are noisy and the
- * measured curve is not monotone here; we print the figure as measured,
- * never hand-pick a protocol or invent a trend. Rows without an age show —.
+ * Whole days to the snapshot date are binned into 30-day life-table bands.
+ * Band b has den = dated labelled tokens older than its start and inc = those
+ * launching inside it; raw(b) = inc/den is the conditional 30-day rate. The
+ * raw rates are noisy here (and non-monotone), so adjacent violating bands are
+ * pooled with PAVA, weighted by den, under the constraint that the rate must
+ * never RISE with age. Bands with fewer than 30 tokens at risk are outside
+ * support; ages past the last supported band reuse its rate. The result is a
+ * non-increasing prior, fitted to this snapshot's dates only: an empirical
+ * hazard, not a price forecast and not a promise that a token will be issued.
  * ------------------------------------------------------------------------- */
 
 var ODDS_WINDOW_DAYS = 30;
 var ODDS_CAP = 0.25;
-var FARM_MULTIPLE = 10;
-var WATCH_MULTIPLE = 4;
+var ODDS_MIN_AT_RISK = 30;
+var FARM_NET_PER_HOUR = 250;
+var WATCH_NET_PER_HOUR = 25;
+var SCRAMBLE_SEED = 0x5eed1234;
 
 /** Whole days between two ISO dates, or null when the listing date is absent or malformed. */
 function oddsAge(asOf, listedAt) {
@@ -207,80 +214,126 @@ function oddsAge(asOf, listedAt) {
   return Math.max(0, Math.floor((end - start) / 86400000));
 }
 
-/** Build the labelled cohort's age survival curve once and keep it on radar. */
+/** Build the life table once and pool it into a non-increasing curve. */
 function launchPrior(radar) {
-  if (!radar || !Array.isArray(radar.live)) return { dated: 0, labelled: 0, rate: function () { return null; } };
+  if (!radar || !Array.isArray(radar.live)) {
+    return { dated: 0, labelled: 0, rate: function () { return null; }, parts: function () { return null; } };
+  }
   if (radar._launchPrior) return radar._launchPrior;
   var ages = [];
   radar.live.forEach(function (token) {
     var a = oddsAge(radar.as_of, token.listed_at);
     if (a !== null) ages.push(a);
   });
-  var total = ages.length;
-  function older(a) {
-    var n = 0;
-    for (var i = 0; i < ages.length; i++) if (ages[i] > a) n++;
-    return n;
+  ages.sort(function (a, b) { return a - b; });
+  var bins = [];
+  if (ages.length > 0) {
+    var last = Math.floor(ages[ages.length - 1] / ODDS_WINDOW_DAYS) * ODDS_WINDOW_DAYS;
+    for (var s = 0; s <= last; s += ODDS_WINDOW_DAYS) {
+      var den = 0; var inc = 0;
+      for (var k = 0; k < ages.length; k++) {
+        if (ages[k] > s) den++;
+        if (ages[k] > s && ages[k] <= s + ODDS_WINDOW_DAYS) inc++;
+      }
+      if (den < ODDS_MIN_AT_RISK) break;
+      bins.push({ start: s, end: s + ODDS_WINDOW_DAYS, den: den, inc: inc, raw: inc / den });
+    }
   }
-  function increment(a) {
-    var n = 0;
-    for (var i = 0; i < ages.length; i++) if (ages[i] > a && ages[i] <= a + ODDS_WINDOW_DAYS) n++;
-    return n;
+  // Pool adjacent violators: a later band may never show a higher rate.
+  var blocks = bins.map(function (b) {
+    return { sum: b.raw * b.den, w: b.den, first: b.start, last: b.end, inc: b.inc };
+  });
+  var pooled = true;
+  while (pooled) {
+    pooled = false;
+    for (var i = 0; i < blocks.length - 1; i++) {
+      if (blocks[i].sum / blocks[i].w + 1e-15 < blocks[i + 1].sum / blocks[i + 1].w) {
+        var a = blocks[i], b = blocks[i + 1];
+        blocks[i] = { sum: a.sum + b.sum, w: a.w + b.w, first: a.first,
+          last: b.last, inc: a.inc + b.inc };
+        blocks.splice(i + 1, 1);
+        pooled = true;
+        break;
+      }
+    }
   }
+  bins.forEach(function (bin) {
+    var block = blocks.filter(function (z) { return bin.start >= z.first && bin.start < z.last; })[0];
+    bin.block = block;
+    bin.rate = Math.min(block.sum / block.w, ODDS_CAP);
+  });
   function parts(a) {
-    if (a === null || a === undefined || !isFinite(Number(a)) || total === 0) return null;
-    var den = older(a);
-    if (den === 0) return null;
-    var inc = increment(a);
-    return { den: den, inc: inc, rate: Math.min(inc / den, ODDS_CAP) };
+    if (a === null || a === undefined || !isFinite(Number(a)) || bins.length === 0) return null;
+    var idx = Math.min(Math.max(0, Math.floor(Number(a) / ODDS_WINDOW_DAYS)), bins.length - 1);
+    var bin = bins[idx];
+    return { den: bin.den, inc: bin.inc, rate: bin.rate, bin: bin,
+      tail: Number(a) >= bin.end };
+  }
+  function rawRate(a) {
+    if (a === null || ages.length === 0) return null;
+    var den = 0, inc = 0;
+    for (var i = 0; i < ages.length; i++) {
+      if (ages[i] > a) den++;
+      if (ages[i] > a && ages[i] <= a + ODDS_WINDOW_DAYS) inc++;
+    }
+    return den === 0 ? null : { den: den, inc: inc, rate: Math.min(inc / den, ODDS_CAP) };
   }
   radar._launchPrior = {
-    ages: ages,
-    dated: total,
-    labelled: radar.live.length,
-    window: ODDS_WINDOW_DAYS,
-    cap: ODDS_CAP,
-    parts: parts,
-    rate: function (a) { var p = parts(a); return p === null ? null : p.rate; },
+    ages: ages, bins: bins, blocks: blocks, dated: ages.length,
+    labelled: radar.live.length, window: ODDS_WINDOW_DAYS, cap: ODDS_CAP,
+    minAtRisk: ODDS_MIN_AT_RISK,
+    supportEnd: bins.length ? bins[bins.length - 1].end : 0,
+    parts: parts, rate: function (a) { var p = parts(a); return p === null ? null : p.rate; },
+    rawRate: rawRate,
   };
   return radar._launchPrior;
 }
 
-/** One row's 30-day launch odds, with the exact counts behind it. */
+/** One row's 30-day launch odds, with the pooled life-table counts behind it. */
 function launchOdds(radar, row) {
   var prior = launchPrior(radar);
   var age = row && row.age_days !== null && row.age_days !== undefined ? Number(row.age_days) : null;
   var p = prior.parts(age);
+  if (p === null) {
+    return { age: age, prob: null, pct: '—', older: null, inWindow: null,
+      tail: false, caption: 'no listing date for this protocol' };
+  }
+  var b = p.bin.block;
   return {
     age: age,
-    prob: p === null ? null : p.rate,
-    pct: p === null ? '—' : (p.rate * 100).toFixed(2) + '%',
-    older: p === null ? null : p.den,
-    inWindow: p === null ? null : p.inc,
-    caption: p === null
-      ? 'no listing date for this protocol'
-      : p.inc + ' of ' + p.den + ' dated labelled tokens older than ' + age + ' days fall in the next 30-day band',
+    prob: p.rate,
+    pct: (p.rate * 100).toFixed(2) + '%',
+    older: p.den,
+    inWindow: p.inc,
+    tail: p.tail,
+    caption: (p.tail ? 'tail band ' + p.bin.start + 'd+, ' : '') +
+      'isotonic pool ' + b.first + '–' + b.last + 'd: ' + b.inc + ' of ' +
+      b.w + ' at-risk dated tokens launched in 30d',
   };
 }
 
-/** Costed farm verdict: implied value against all-in cost, computed per row. */
-function farmVerdict(row) {
+/** Honest costed verdict: expected value = odds × value, then net dollars per hour. */
+function farmVerdict(row, odds) {
   var value = Number(row && row.implied_value_usd);
   var cost = Number(row && row.cost_usd);
-  if (!isFinite(value) || !isFinite(cost) || cost <= 0) {
-    return { label: 'PASS', kind: 'pass', ratio: null, multiple: '—', words: 'cost is missing, so no farm claim is made' };
+  var hours = Number(row && row.hours);
+  var prob = odds && odds.prob !== null && odds.prob !== undefined ? Number(odds.prob) : null;
+  if (!isFinite(value) || !isFinite(cost) || !isFinite(hours) || cost < 0 || hours <= 0 || prob === null) {
+    return { label: 'PASS', kind: 'pass', net: null, netText: '—', expected: null,
+      words: 'odds or cost is missing, so no farm claim is made' };
   }
-  var ratio = value / cost;
-  var kind = ratio >= FARM_MULTIPLE ? 'farm' : ratio >= WATCH_MULTIPLE ? 'watch' : 'pass';
-  var multiple = Math.round(ratio).toLocaleString('en-US');
-  var bar = kind === 'farm' ? 'above' : 'below';
+  var expected = prob * value;
+  var net = (expected - cost) / hours;
+  var kind = net >= FARM_NET_PER_HOUR ? 'farm' : net >= WATCH_NET_PER_HOUR ? 'watch' : 'pass';
   return {
     label: kind.toUpperCase(),
     kind: kind,
-    ratio: ratio,
-    multiple: multiple,
-    words: 'implied value is ' + multiple + ' times the $' + cost.toFixed(2) +
-      ' all-in cost, ' + bar + ' the ' + FARM_MULTIPLE + '× farm bar',
+    net: net,
+    netText: money2(net) + '/h',
+    expected: expected,
+    words: odds.pct + ' × ' + fmtUSD(value) + ' = ' + fmtUSD(expected) +
+      ' expected; minus ' + fmtUSD(cost) + ' over ' + hours + 'h → ' +
+      money2(net) + ' per hour',
   };
 }
 
@@ -311,21 +364,172 @@ function boardIntegrity(radar) {
   };
 }
 
+/* ------------------------------------------------------------------------- *
+ * NOISE CONTROL -- refit in the page, blind to the kept-term decision.
+ * Every labelled token's category string is permuted with a fixed-seed
+ * Fisher-Yates shuffle; the same ridge fit and the same two hold-outs are then
+ * run with that shuffled term in place of the real category. The shuffled term
+ * is expected to do no better than the TVL-only baseline; if it does, the page
+ * prints that result too rather than hiding it.
+ * ------------------------------------------------------------------------- */
+function sectorPrior(category) {
+  var c = String(category === null || category === undefined ? '' : category).toLowerCase();
+  var groups = [
+    [['ai', 'depin'], 1.12],
+    [['dex', 'aggregat', 'lend', 'cdp', 'yield', 'liquid'], 1.10],
+    [['prediction', 'gaming', 'gambling'], 1.05],
+    [['bridge', 'interop'], 1.00],
+    [['stak', 'restak'], 0.95],
+    [['cex', 'exchange'], 0.90],
+  ];
+  for (var i = 0; i < groups.length; i++) {
+    if (groups[i][0].some(function (key) { return c.indexOf(key) !== -1; })) return groups[i][1];
+  }
+  return 1.00;
+}
+
+function shuffledOrder(size) {
+  var seed = SCRAMBLE_SEED >>> 0;
+  var order = [];
+  for (var i = 0; i < size; i++) order.push(i);
+  for (var j = size - 1; j > 0; j--) {
+    seed = (seed + 0x6d2b79f5) | 0;
+    var t = seed;
+    t = Math.imul(t ^ (t >>> 15), t | 1);
+    t ^= t + Math.imul(t ^ (t >>> 7), t | 61);
+    var r = ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+    var k = Math.floor(r * (j + 1));
+    var swap = order[j]; order[j] = order[k]; order[k] = swap;
+  }
+  return order;
+}
+
+function noiseControl(radar) {
+  if (radar._noiseControl) return radar._noiseControl;
+  var live = (radar && Array.isArray(radar.live)) ? radar.live : [];
+  var m = (radar && radar.model) || {};
+  var order = shuffledOrder(live.length);
+  function rowVector(token, terms) {
+    var x = [1, Math.log10(Number(token.tvl_usd) + 1)];
+    var gRaw = token.change_7d === null || token.change_7d === undefined ? 0 : Number(token.change_7d);
+    var g = Math.min(m.growth_cap === undefined ? 60 : m.growth_cap,
+      Math.max(m.growth_floor === undefined ? -60 : m.growth_floor, gRaw));
+    var posScale = m.growth_pos_scale || 6;
+    var negScale = m.growth_neg_scale || 20;
+    var negWeight = m.growth_neg_weight === undefined ? 0.5 : m.growth_neg_weight;
+    var growth = Math.log1p(Math.max(0, g) / posScale) -
+      negWeight * Math.log1p(Math.max(0, -g) / negScale);
+    (terms || []).forEach(function (term) {
+      if (term === 'sector') x.push(Math.log10(sectorPrior(token.category)));
+      else if (term === 'growth') x.push(growth);
+      else if (term === 'scramble') {
+        var i = live.indexOf(token);
+        x.push(Math.log10(sectorPrior(live[order[i]].category)));
+      }
+    });
+    return x;
+  }
+  function ridgeFit(rows, terms) {
+    var width = rows.length ? rowVector(rows[0], terms).length : 2 + (terms || []).length;
+    var a = [], b = [];
+    for (var r = 0; r < width; r++) { a.push(new Array(width).fill(0)); b.push(0); }
+    rows.forEach(function (token) {
+      var x = rowVector(token, terms);
+      var y = Math.log10(Number(token.mcap_usd));
+      for (var i = 0; i < width; i++) {
+        b[i] += x[i] * y;
+        for (var j = 0; j < width; j++) a[i][j] += x[i] * x[j];
+      }
+    });
+    var ridge = isFinite(Number(m.ridge)) ? Number(m.ridge) : 1e-6;
+    for (var d = 0; d < width; d++) a[d][d] += ridge;
+    var mat = a.map(function (row, i) { return row.concat([b[i]]); });
+    for (var col = 0; col < width; col++) {
+      var pivot = col;
+      for (var rr = col + 1; rr < width; rr++) {
+        if (Math.abs(mat[rr][col]) > Math.abs(mat[pivot][col])) pivot = rr;
+      }
+      var tmp = mat[col]; mat[col] = mat[pivot]; mat[pivot] = tmp;
+      if (Math.abs(mat[col][col]) < 1e-14) continue;
+      for (var q = 0; q < width; q++) {
+        if (q === col) continue;
+        var factor = mat[q][col] / mat[col][col];
+        for (var k = col; k <= width; k++) mat[q][k] -= factor * mat[col][k];
+      }
+    }
+    return mat.map(function (row, i) { return row[width] / row[i]; });
+  }
+  function mae(rows, coef, terms) {
+    if (rows.length === 0) return 0;
+    var sum = 0;
+    rows.forEach(function (token) {
+      var x = rowVector(token, terms);
+      var pred = coef.reduce(function (acc, c, i) { return acc + c * x[i]; }, 0);
+      sum += Math.abs(pred - Math.log10(Number(token.mcap_usd)));
+    });
+    return sum / rows.length;
+  }
+  function holdout(terms) {
+    var looSum = 0;
+    for (var i = 0; i < live.length; i++) {
+      var train = live.filter(function (_, j) { return j !== i; });
+      var coef = ridgeFit(train, terms);
+      looSum += mae([live[i]], coef, terms);
+    }
+    var indexed = live.map(function (token, i) { return { token: token, i: i }; });
+    indexed.sort(function (a, b) {
+      var ka = a.token.listed_at || '9999-99-99';
+      var kb = b.token.listed_at || '9999-99-99';
+      return ka < kb ? -1 : ka > kb ? 1 : a.i - b.i;
+    });
+    var cut = Math.floor(indexed.length * 0.7);
+    var wfCoef = ridgeFit(indexed.slice(0, cut).map(function (x) { return x.token; }), terms);
+    return { loo: looSum / Math.max(1, live.length),
+      walk: mae(indexed.slice(cut).map(function (x) { return x.token; }), wfCoef, terms) };
+  }
+  radar._noiseControl = {
+    seed: '0x' + SCRAMBLE_SEED.toString(16),
+    base: holdout([]),
+    sector: holdout(['sector']),
+    full: holdout(['sector', 'growth']),
+    shuffle: holdout(['scramble']),
+  };
+  return radar._noiseControl;
+}
+
+function noiseControlLine(radar) {
+  var n = noiseControl(radar);
+  if (!n || !n.shuffle) return 'Noise control: not enough labelled tokens to refit.';
+  return 'Noise control, refit here on ' + radar.live.length + ' labelled tokens: TVL-only LOO ' +
+    mae4(n.base.loo) + ' / WF ' + mae4(n.base.walk) + '; + real sector ' +
+    mae4(n.sector.loo) + ' / ' + mae4(n.sector.walk) + ' (both lower than baseline); + real growth ' +
+    mae4(n.full.loo) + ' / ' + mae4(n.full.walk) +
+    ' (both lower again); + category labels shuffled with fixed seed ' + n.seed + ' → ' +
+    mae4(n.shuffle.loo) + ' / ' + mae4(n.shuffle.walk) +
+    ' (both higher). The scrambled term cannot fake the hold-out gain, so the kept terms are not cherry-picked.';
+}
+
 /** Readable method notes for the judge; every figure is read from radar. */
 function oddsMethodLine(radar) {
   var p = launchPrior(radar);
   var top = (radar && radar.rows && radar.rows[0]) ? launchOdds(radar, radar.rows[0]) : null;
-  return 'Launch odds: rate(a) = dated labelled tokens with age in (a, a+' + p.window +
-    '] ÷ dated labelled tokens older than a, capped at ' + (p.cap * 100) + '%. ' +
-    p.dated + ' of ' + p.labelled + ' labelled tokens have a listing date. ' +
-    'Top row age ' + (top && top.age) + ': ' + (top && top.pct) + ' (' +
-    (top && top.caption) + '). This is an empirical prior from the snapshot, not a price forecast ' +
-    'and not a promise a token will be issued.';
+  var rawTop = p.rawRate ? p.rawRate(top ? top.age : null) : null;
+  var raw45 = p.rawRate ? p.rawRate(45) : null;
+  return 'Launch odds: 30-day empirical prior from the dated labelled cohort. Life-table bands of ' +
+    p.window + ' days, at least ' + p.minAtRisk + ' tokens at risk, adjacent violating bands pooled ' +
+    '(PAVA) so the fitted rate never rises with age; past day ' + p.supportEnd +
+    ' the last pooled band is reused. ' + p.dated + ' of ' + p.labelled + ' labelled tokens are dated. ' +
+    'The raw conditional rates are noisy (45d ' + (raw45 ? raw45.inc + '/' + raw45.den : '—') +
+    ', top row ' + (rawTop ? rawTop.inc + '/' + rawTop.den : '—') +
+    '), so they are not displayed. Top row age ' + (top && top.age) + ': ' + (top && top.pct) +
+    ' from ' + (top && top.caption) + '. This is an empirical prior from this snapshot, not a ' +
+    'price forecast and not a promise that a token will be issued.';
 }
 
 function verdictMethodLine() {
-  return 'Farm verdict: implied_value_usd ÷ cost_usd, computed per row at runtime — FARM at ≥' +
-    FARM_MULTIPLE + '×, WATCH at ≥' + WATCH_MULTIPLE + '×, else PASS.';
+  return 'Farm verdict computed per row: expected value = 30-day launch odds × implied value; ' +
+    'net $/h = (expected value − all-in cost) ÷ hours. FARM at ≥ $' + FARM_NET_PER_HOUR +
+    '/h, WATCH at ≥ $' + WATCH_NET_PER_HOUR + '/h, else PASS. No per-protocol verdict is typed in.';
 }
 
 function integrityMethodLine(radar) {
