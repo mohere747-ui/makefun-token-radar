@@ -22,6 +22,9 @@
   </header>
 
   <main>
+    <!-- Every figure here is filled from window.RADAR by renderKpis() in app.js. -->
+    <section class="kpis" id="kpis" aria-label="Snapshot, coverage and validation figures"></section>
+
     <section class="controls" aria-label="Sort and filter">
       <label>Sort:
         <select id="sort">
@@ -60,6 +63,9 @@
 
       <aside class="detail" id="detail" aria-live="polite"></aside>
     </div>
+
+    <!-- The fitted equation, the rejected terms and their measured scores, from model.js. -->
+    <section class="proof" id="model-note" aria-label="Model and validation proof"></section>
   </main>
 
   <!-- data.js is emitted next to this page in the output bundle; ../data.js is the local fallback. -->

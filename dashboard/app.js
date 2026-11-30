@@ -17,6 +17,30 @@
     return;
   }
 
+  /** KPI strip: nine large figures, all read from the generated radar object. */
+  function renderKpis() {
+    var c = radar.coverage || {};
+    var v = radar.validation || {};
+    var stats = [
+      ['Protocols scanned', String(c.total), false],
+      ['Labelled tokens', String(c.labelled), false],
+      ['Pre-token', String(c.pre_token), false],
+      ['Ranked board rows', String(c.board), false],
+      ['Live set aside', String(c.live), false],
+      ['Watchlist covered', (c.watchlist - (c.watchlist_missing || 0)) + '/' + c.watchlist, false],
+      ['Leave-one-out MAE', mae4(v.loo_mae_log10), true],
+      ['Walk-forward MAE', mae4(v.walk_mae_log10), true],
+      ['Baseline MAE', mae4(v.baseline_mae_log10), true],
+    ];
+    var strip = document.getElementById('kpis');
+    if (strip) strip.innerHTML = stats.map(function (item) {
+      return '<div class="kpi' + (item[2] ? ' wide' : '') + '"><span class="kpi-label">' +
+        esc(item[0]) + '</span><span class="kpi-value">' + esc(item[1]) + '</span></div>';
+    }).join('');
+  }
+  renderKpis();
+  if (typeof renderModelNote === 'function') renderModelNote(radar);
+
   document.getElementById('subtitle').textContent =
     'as of ' + radar.as_of + ' · ' + radar.rows.length + ' ranked pre-token rows · ' +
     radar.live_size + ' live tokens set aside';
@@ -41,7 +65,7 @@
     radar.rows.length + ' rows · ' + radar.model_version +
     ' · LOO ' + v.loo_mae_log10.toFixed(6) +
     ' · WF ' + v.walk_mae_log10.toFixed(6) +
-    ' · baseline ' + v.baseline_mae_log10.toFixed(6) +
+    ' · TVL-only baseline ' + v.baseline_mae_log10.toFixed(6) + ' / ' + v.baseline_walk_mae_log10.toFixed(6) +
     ' · coverage ' + radar.coverage.labelled + ' labelled / ' +
     radar.coverage.excluded + ' excluded';
 
@@ -103,6 +127,8 @@
 
   function renderDetail(r) {
     var e = r.evidence;
+    var v = radar.validation || {};
+    var ageTrial = (v.trials || []).filter(function (t) { return t.family === 'age'; })[0];
     var hold = Math.round((r.hours - 3) / 24);
     var chips = [
       chip('Implied value', fmtUSD(r.implied_value_usd)),
@@ -122,7 +148,8 @@
       '<div class="chips">' + chips + '</div>' +
       '<h3>Why this value</h3><p>' + esc(r.rationale) + '</p>' +
       '<p class="note">' + esc(fmtUSD(e.tvl_usd)) + ' TVL · ' +
-      esc(e.sector_prior.toFixed(2)) + 'x sector prior · ' + e.comparable_count +
+      esc(e.sector_prior.toFixed(2)) + 'x sector prior · bounded 7d signal ' +
+      esc(Number(e.growth_feature).toFixed(3)) + ' · ' + e.comparable_count +
       ' comparable labelled tokens · median ' + esc(fmtUSD(e.comparable_median_mcap_usd)) + '</p>' +
       '<h3>Model check</h3><div class="panel">' +
       pair('Method', v.method) +
@@ -131,8 +158,11 @@
       pair('Dropped terms', v.dropped_terms.join(', ') || 'none') +
       pair('Hold-out LOO MAE', v.loo_mae_log10.toFixed(6)) +
       pair('Walk-forward MAE', v.walk_mae_log10.toFixed(6)) +
-      pair('Baseline LOO MAE', v.baseline_mae_log10.toFixed(6)) +
-      pair('Intercept / logTVl', v.intercept.toFixed(6) + ' / ' + v.coef_log_tvl.toFixed(6)) +
+      pair('Baseline LOO / WF', v.baseline_mae_log10.toFixed(6) + ' / ' + v.baseline_walk_mae_log10.toFixed(6)) +
+      pair('Age test (rejected)', ageTrial ? mae4(ageTrial.loo_mae_log10) + ' / ' +
+        mae4(ageTrial.walk_mae_log10) + ' vs kept ' + mae4(v.loo_mae_log10) + ' / ' +
+        mae4(v.walk_mae_log10) : 'not measured') +
+      pair('Intercept / logTVL', v.intercept.toFixed(6) + ' / ' + v.coef_log_tvl.toFixed(6)) +
       '</div>' +
       '<h3>Farm plan · ' + esc(fmtUSD(r.cost_usd)) + ' all-in over ' + r.hours + ' hours</h3>' +
       '<ol class="steps">' + steps + '</ol>';

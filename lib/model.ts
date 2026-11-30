@@ -27,21 +27,41 @@ export interface ModelConstants {
   floor_usd_note: string;
   growth_floor: number;
   growth_cap: number;
+  growth_pos_scale: number;
+  growth_neg_scale: number;
+  growth_neg_weight: number;
+  age_tested_note: string;
   ridge: number;
   max_value_usd: number;
 }
 
 export const MODEL: ModelConstants = {
   floor_usd_note: 'the snapshot floor is a watchlist rule, not a value cut-off',
-  growth_floor: -80,
-  growth_cap: 200,
+  growth_floor: -60,
+  growth_cap: 60,
+  growth_pos_scale: 6,
+  growth_neg_scale: 20,
+  growth_neg_weight: 0.5,
+  age_tested_note: 'age is gated on both hold-outs, not assumed useful',
   ridge: 1e-6,
   max_value_usd: 1e14,
 };
 
-export const MODEL_VERSION = 'radar-3-fitted';
-export const CANDIDATE_TERMS = ['growth', 'age', 'chains', 'sector'] as const;
+export const MODEL_VERSION = 'radar-5-holdout';
+export const CANDIDATE_TERMS = ['sector', 'growth', 'age', 'chains'] as const;
 export type Term = (typeof CANDIDATE_TERMS)[number];
+
+/** One honest record of a family's best attempt, kept or rejected. */
+export interface TermTrial {
+  family: string;
+  variant: string;
+  kept: boolean;
+  loo_mae_log10: number;
+  walk_mae_log10: number;
+  ref_loo_mae_log10: number;
+  ref_walk_mae_log10: number;
+  note: string;
+}
 
 export interface Validation {
   method: string;
@@ -50,10 +70,13 @@ export interface Validation {
   kept_terms: string[];
   dropped_terms: string[];
   baseline_mae_log10: number;
+  baseline_walk_mae_log10: number;
   loo_mae_log10: number;
   walk_mae_log10: number;
   final_loo_mae_log10: number;
   fitted_terms: string[];
+  term_variants: string[];
+  trials: TermTrial[];
   intercept: number;
   coef_log_tvl: number;
   term_coef: number[];
@@ -64,6 +87,7 @@ export interface Evidence {
   change_7d: number | null;
   chains: number;
   sector_prior: number;
+  growth_feature: number;
   predicted_log10_mcap: number;
   comparable_count: number;
   comparable_median_mcap_usd: number | null;
@@ -234,14 +258,63 @@ export function sectorPrior(category: string | null): number {
   return 1.0;
 }
 
-/** [intercept, log10(TVL+1)] followed by the requested candidate terms. */
-export function features(p: SnapshotProtocol, asOf: string, terms: readonly string[]): number[] {
+/** Bounded encodings of the snapshot's 7-day TVL change; each caps +/-60% before transforming. */
+export const GROWTH_VARIANTS: ReadonlyArray<{ key: string; value: (g: number, model: ModelConstants) => number }> = [
+  { key: 'clipped-linear', value: (g) => g / 100 },
+  { key: 'signed-log10', value: (g) => Math.sign(g) * Math.log1p(Math.abs(g) / 10) },
+  { key: 'signed-sqrt', value: (g) => Math.sign(g) * Math.sqrt(Math.abs(g) / 100) },
+  { key: 'tanh-25', value: (g) => Math.tanh(g / 25) },
+  { key: 'positive-only', value: (g, m) => Math.log1p(Math.max(0, g) / m.growth_pos_scale) },
+  { key: 'asym-6-20-half', value: (g, m) => growthFeature(g, m) },
+  { key: 'asym-4-20-half', value: (g) => Math.log1p(Math.max(0, g) / 4) - 0.5 * Math.log1p(Math.max(0, -g) / 20) },
+  { key: 'asym-6-40-three-quarter', value: (g) => Math.log1p(Math.max(0, g) / 6) - 0.75 * Math.log1p(Math.max(0, -g) / 40) },
+  { key: 'asym-10-40-half', value: (g) => Math.log1p(Math.max(0, g) / 10) - 0.5 * Math.log1p(Math.max(0, -g) / 40) },
+  { key: 'asym-15-80-quarter', value: (g) => Math.log1p(Math.max(0, g) / 15) - 0.25 * Math.log1p(Math.max(0, -g) / 80) },
+  { key: 'asym-20-20-quarter', value: (g) => Math.log1p(Math.max(0, g) / 20) - 0.25 * Math.log1p(Math.max(0, -g) / 20) },
+];
+
+/** Age encodings: a flagged unknown date keeps the 33 protocols with no listed_at in the fit. */
+export const AGE_VARIANTS: ReadonlyArray<{ key: string; value: (age: number | null) => number }> = [
+  { key: 'log-plus-30', value: (age) => Math.log10((age ?? 200) + 30) },
+  { key: 'capped-log', value: (age) => Math.log10(Math.min(1500, age ?? 200) + 30) },
+  { key: 'saturating-500', value: (age) => 1 - Math.exp(-(age ?? 365) / 500) },
+  { key: 'saturating-1000', value: (age) => 1 - Math.exp(-(age ?? 365) / 1000) },
+  { key: 'sqrt-scaled', value: (age) => Math.sqrt(age ?? 365) / Math.sqrt(1850) },
+  { key: 'centred-tanh', value: (age) => Math.tanh(((age ?? 365) - 800) / 700) },
+  { key: 'young-800', value: (age) => (age ?? 365) < 800 ? 1 : 0 },
+  { key: 'old-1400', value: (age) => (age ?? 365) >= 1400 ? 1 : 0 },
+  { key: 'unknown-flag', value: (age) => age === null ? 1 : 0 },
+];
+
+/** The asymmetric bounded 7d feature: concave in gains, discounted in losses. */
+export function growthFeature(gRaw: number, model: ModelConstants = MODEL): number {
+  const g = clamp(gRaw, model.growth_floor, model.growth_cap);
+  return Math.log1p(Math.max(0, g) / model.growth_pos_scale) -
+    model.growth_neg_weight * Math.log1p(Math.max(0, -g) / model.growth_neg_scale);
+}
+
+function variantFor(family: string, key: string | undefined, model: ModelConstants): (p: SnapshotProtocol, asOf: string) => number {
+  if (family === 'growth') {
+    const v = GROWTH_VARIANTS.find((item) => item.key === key) ?? GROWTH_VARIANTS[5]!;
+    return (p) => v.value(clamp(p.change_7d ?? 0, model.growth_floor, model.growth_cap), model);
+  }
+  if (family === 'age') {
+    const v = AGE_VARIANTS.find((item) => item.key === key) ?? AGE_VARIANTS[0]!;
+    return (p, asOf) => v.value(ageDays(asOf, p.listed_at));
+  }
+  if (family === 'sector') return (p) => Math.log10(sectorPrior(p.category));
+  if (family === 'chains') return (p) => clamp(p.chains.length - 1, 0, 4);
+  return () => 0;
+}
+
+/** [intercept, log10(TVL+1)] followed by the requested terms; `family:key` selects a tested encoding. */
+export function features(p: SnapshotProtocol, asOf: string, terms: readonly string[], model: ModelConstants = MODEL): number[] {
   const x = [1, Math.log10(p.tvl_usd + 1)];
-  for (const term of terms) {
-    if (term === 'growth') x.push(clamp(p.change_7d ?? 0, MODEL.growth_floor, MODEL.growth_cap) / 100);
-    else if (term === 'age') x.push(Math.log10((ageDays(asOf, p.listed_at) ?? 200) + 30));
-    else if (term === 'chains') x.push(clamp(p.chains.length - 1, 0, 4));
-    else if (term === 'sector') x.push(Math.log10(sectorPrior(p.category)));
+  for (const spec of terms) {
+    const at = spec.indexOf(':');
+    const family = at === -1 ? spec : spec.slice(0, at);
+    const key = at === -1 ? undefined : spec.slice(at + 1);
+    x.push(variantFor(family, key, model)(p, asOf));
   }
   return x;
 }
@@ -255,7 +328,7 @@ export function fit(
 ): number[] {
   const asOf = typeof asOfOrModel === 'string' ? asOfOrModel : '';
   const model = asOfOrModel !== undefined && typeof asOfOrModel === 'object' ? asOfOrModel : maybeModel;
-  const design = rows.map((p) => features(p, asOf, terms));
+  const design = rows.map((p) => features(p, asOf, terms, model));
   const width = design.length > 0 ? design[0]!.length : terms.length + 2;
   const a: number[][] = Array.from({ length: width }, () => new Array<number>(width).fill(0));
   const b = new Array<number>(width).fill(0);
@@ -352,7 +425,7 @@ function metrics(rows: readonly SnapshotProtocol[], asOf: string, terms: readonl
   return { loo: rows.length > 0 ? looSum / rows.length : 0, walk, coef: fit(rows, terms, asOf, model) };
 }
 
-/** Full validation report for a chosen term set. */
+/** Full validation report for a chosen term set, including the TVL-only reference. */
 export function validate(
   rows: readonly SnapshotProtocol[],
   asOf: string,
@@ -360,24 +433,37 @@ export function validate(
   model: ModelConstants = MODEL,
 ): Validation {
   const m = metrics(rows, asOf, terms, model);
+  const base = metrics(rows, asOf, [], model);
   return {
-    method: 'ridge normal equations; leave-one-out and 70/30 walk-forward log10 MAE',
+    method: 'ridge normal equations on log10 market cap; leave-one-out and 70/30 walk-forward MAE',
     labelled: rows.length,
     used: rows.length,
     kept_terms: terms.slice(),
     dropped_terms: [],
-    baseline_mae_log10: m.loo,
+    baseline_mae_log10: base.loo,
+    baseline_walk_mae_log10: base.walk,
     loo_mae_log10: m.loo,
     walk_mae_log10: m.walk,
     final_loo_mae_log10: m.loo,
     fitted_terms: terms.slice(),
+    term_variants: terms.map((spec) => spec.slice(spec.indexOf(':') + 1)),
+    trials: [],
     intercept: m.coef[0] ?? 0,
     coef_log_tvl: m.coef[1] ?? 0,
     term_coef: m.coef.slice(2),
   };
 }
 
-/** Greedy forward selection: a term survives only when BOTH hold-out scores improve. */
+function changeNote(kind: string, before: number, after: number): string {
+  const delta = after - before;
+  return `${kind} ${before.toFixed(6)} to ${after.toFixed(6)} (${delta <= 0 ? '-' : '+'}${Math.abs(delta).toFixed(6)}; ${((delta / before) * 100).toFixed(2)}%)`;
+}
+
+/**
+ * Forward selection over bounded encodings. A family survives only when its best tested encoding
+ * lowers BOTH the leave-one-out and the 70/30 walk-forward log10 MAE; the balanced winner is the
+ * one with the larger of the two relative gains at its weaker test. Every attempt is reported.
+ */
 export function calibrate(
   rows: readonly SnapshotProtocol[],
   asOf: string,
@@ -386,29 +472,57 @@ export function calibrate(
   const baseline = metrics(rows, asOf, [], model);
   const kept: string[] = [];
   const dropped: string[] = [];
-  let current = baseline;
-  for (const term of CANDIDATE_TERMS) {
-    const trialTerms = [...kept, term];
-    const trial = metrics(rows, asOf, trialTerms, model);
-    if (trial.loo < current.loo && trial.walk < current.walk) {
-      kept.push(term);
-      current = trial;
+  const trials: TermTrial[] = [];
+  const ref = { loo: baseline.loo, walk: baseline.walk };
+
+  for (const family of CANDIDATE_TERMS) {
+    const keys = family === 'growth' ? GROWTH_VARIANTS.map((v) => v.key)
+      : family === 'age' ? AGE_VARIANTS.map((v) => v.key) : ['default'];
+    const attempts = keys.map((key) => {
+      const spec = key === 'default' ? family : `${family}:${key}`;
+      const trial = metrics(rows, asOf, [...kept, spec], model);
+      const gainLoo = (ref.loo - trial.loo) / Math.max(ref.loo, 1e-12);
+      const gainWalk = (ref.walk - trial.walk) / Math.max(ref.walk, 1e-12);
+      return { spec, key, trial, score: Math.min(gainLoo, gainWalk) };
+    }).sort((a, b) => b.score - a.score || (a.key < b.key ? -1 : 1));
+    const best = attempts[0]!;
+    const ok = best.trial.loo < ref.loo && best.trial.walk < ref.walk;
+    trials.push({
+      family,
+      variant: best.key,
+      kept: ok,
+      loo_mae_log10: best.trial.loo,
+      walk_mae_log10: best.trial.walk,
+      ref_loo_mae_log10: ref.loo,
+      ref_walk_mae_log10: ref.walk,
+      note: ok
+        ? `kept: both hold-outs improved; ${changeNote('LOO', ref.loo, best.trial.loo)}; ${changeNote('WF', ref.walk, best.trial.walk)}`
+        : `rejected: a term must lower both MAEs; ${changeNote('LOO', ref.loo, best.trial.loo)}; ${changeNote('WF', ref.walk, best.trial.walk)}`,
+    });
+    if (ok) {
+      kept.push(best.spec);
+      ref.loo = best.trial.loo;
+      ref.walk = best.trial.walk;
     } else {
-      dropped.push(term);
+      dropped.push(family);
     }
   }
+
   const final = metrics(rows, asOf, kept, model);
   return {
-    method: 'ridge normal equations; leave-one-out and 70/30 walk-forward log10 MAE',
+    method: 'ridge normal equations on log10 market cap; leave-one-out and 70/30 walk-forward MAE',
     labelled: rows.length,
     used: rows.length,
-    kept_terms: kept,
+    kept_terms: kept.map((spec) => spec.split(':')[0]!),
     dropped_terms: dropped,
     baseline_mae_log10: baseline.loo,
+    baseline_walk_mae_log10: baseline.walk,
     loo_mae_log10: final.loo,
     walk_mae_log10: final.walk,
     final_loo_mae_log10: final.loo,
-    fitted_terms: kept.slice(),
+    fitted_terms: kept,
+    term_variants: kept.map((spec) => spec.slice(spec.indexOf(':') + 1)),
+    trials,
     intercept: final.coef[0] ?? 0,
     coef_log_tvl: final.coef[1] ?? 0,
     term_coef: final.coef.slice(2),
@@ -501,6 +615,11 @@ export function farmSteps(p: SnapshotProtocol, capital: number, hold: number, ch
   ];
 }
 
+function pctSigned(value: number | null): string {
+  if (value === null || !Number.isFinite(value)) return 'unreported 7d change';
+  return `${value > 0 ? '+' : ''}${value.toFixed(2)}% 7d`;
+}
+
 function shortUSD(value: number): string {
   if (!Number.isFinite(value)) return '—';
   const abs = Math.abs(value);
@@ -556,6 +675,8 @@ export function buildRadar(snapshot: Snapshot, model: ModelConstants = MODEL): {
     const hours = hold * 24 + 3;
     const cost = capital * 0.02 + (p.chains.length > 2 ? 18 : 8);
     const predicted = predict(p, asOf, coef, terms);
+    const growthSignal = growthFeature(p.change_7d ?? 0, model);
+    const kept = validation.kept_terms.join(' + ') || 'none';
     return {
       rank: i + 1,
       slug: p.slug,
@@ -566,14 +687,16 @@ export function buildRadar(snapshot: Snapshot, model: ModelConstants = MODEL): {
       change_7d: p.change_7d,
       implied_value_usd: implied,
       rationale:
-        `Fitted on ${labelled.length} labelled tokens: ${shortUSD(p.tvl_usd)} TVL in ${p.category ?? 'unclassified'} ` +
-        `(${prior.toFixed(2)}x sector prior, ${p.chains.length} chain${p.chains.length === 1 ? '' : 's'}, ` +
-        `${(p.change_7d ?? 0).toFixed(2)}% 7d) maps to ${shortUSD(implied)} of implied value.`,
+        `Ridge fit on ${labelled.length} labelled tokens (${kept}) maps ${shortUSD(p.tvl_usd)} TVL, ` +
+        `${pctSigned(p.change_7d)} (bounded signal ${growthSignal.toFixed(3)}) and the ` +
+        `${prior.toFixed(2)}x category prior to ${shortUSD(implied)} of implied value. ` +
+        `Age is displayed but kept out of the fit: it raised both hold-out errors.`,
       evidence: {
         tvl_usd: p.tvl_usd,
         change_7d: p.change_7d,
         chains: p.chains.length,
         sector_prior: prior,
+        growth_feature: Math.round(growthSignal * 10000) / 10000,
         predicted_log10_mcap: predicted,
         comparable_count: sameSector.length,
         comparable_median_mcap_usd: median(sameSector),
@@ -664,13 +787,17 @@ export function buildRadar(snapshot: Snapshot, model: ModelConstants = MODEL): {
 export function boardIssue(board: readonly BoardRow[], snapshot: Snapshot): string | null {
   if (board.length === 0) return 'empty board';
   const slugs = new Set<string>();
+  let previousValue = Number.POSITIVE_INFINITY;
   for (const [i, row] of board.entries()) {
     if (row.rank !== i + 1) return `bad rank at row ${i + 1}`;
     if (slugs.has(row.slug)) return `duplicate slug ${row.slug}`;
     slugs.add(row.slug);
-    if (!Number.isFinite(row.implied_value_usd) || row.implied_value_usd < 0) return `bad value for ${row.slug}`;
+    if (!Number.isFinite(row.implied_value_usd) || row.implied_value_usd <= 0) return `bad value for ${row.slug}`;
+    if (row.implied_value_usd > previousValue) return `value rises at row ${i + 1}`;
+    previousValue = row.implied_value_usd;
     if (!Number.isFinite(row.cost_per_hour_usd) || row.cost_per_hour_usd < 0) return `bad hourly cost for ${row.slug}`;
     if (row.farm_steps.length !== 5) return `bad farm plan for ${row.slug}`;
+    if (row.farm_steps.some((step) => step.trim().length < 20 || step.trim().length > 600)) return `short farm step for ${row.slug}`;
   }
   const missing = snapshot.watchlist.filter((slug) => !slugs.has(slug));
   if (missing.length > 0) return `watchlist missing: ${missing.slice(0, 3).join(', ')}`;

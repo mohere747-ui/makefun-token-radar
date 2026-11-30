@@ -27,6 +27,16 @@ h1 { font-size: 22px; margin: 0; letter-spacing: .2px; }
   border-radius: 999px; padding: 4px 11px; font-size: 12px; white-space: nowrap;
 }
 .badge.quiet { border-color: var(--line); color: var(--muted); }
+/* Large figures first: each cell is filled from the generated data object. */
+.kpis { display: grid; grid-template-columns: repeat(9, minmax(0, 1fr)); gap: 8px; margin: 0 0 14px; }
+.kpi { background: var(--panel); border: 1px solid var(--line); border-top: 2px solid var(--accent);
+  border-radius: 9px; padding: 9px 10px 8px; min-width: 0; }
+.kpi.wide { border-top-color: var(--accent-2); }
+.kpi .kpi-label { display: block; color: var(--muted); font-size: 11px; line-height: 1.25;
+  min-height: 28px; text-transform: uppercase; letter-spacing: .4px; }
+.kpi .kpi-value { display: block; color: var(--text); font-size: 25px; font-weight: 700;
+  line-height: 1.15; font-variant-numeric: tabular-nums; white-space: nowrap; }
+.kpi.wide .kpi-value { color: var(--accent); }
 main { padding: 18px 28px 36px; max-width: 1720px; margin: 0 auto; }
 .controls { display: flex; align-items: end; gap: 14px; flex-wrap: wrap; padding: 12px 14px; margin-bottom: 14px;
   background: var(--panel); border: 1px solid var(--line); border-radius: 10px; }
@@ -72,6 +82,10 @@ tbody tr.watch { box-shadow: inset 3px 0 var(--accent); }
 ol.steps { margin: 0; padding-left: 20px; color: var(--text); }
 ol.steps li { padding: 5px 0; border-bottom: 1px solid #19254a; }
 .note { color: var(--muted); font-size: 12px; }
+.proof { margin-top: 18px; padding: 16px 18px; background: var(--panel);
+  border: 1px solid var(--line); border-left: 3px solid var(--accent-2); border-radius: 10px; }
+.proof p { margin: 0 0 8px; font-size: 13px; line-height: 1.6; overflow-wrap: anywhere; }
+.proof .proof-title { color: var(--accent); font-size: 16px; font-weight: 700; text-transform: uppercase; letter-spacing: .5px; }
 @media (max-width: 1100px) {
   .layout { grid-template-columns: 1fr; }
   .detail { max-height: none; }
