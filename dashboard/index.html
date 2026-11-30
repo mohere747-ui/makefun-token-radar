@@ -3,7 +3,7 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <title>Token Launch Radar · radar-3-fitted</title>
+  <title>Token Launch Radar · snapshot-fitted</title>
   <link rel="stylesheet" href="app.css">
 </head>
 <body>
@@ -16,7 +16,7 @@
       </div>
     </div>
     <div class="badges">
-      <span class="badge" id="model-badge">radar-3-fitted</span>
+      <span class="badge" id="model-badge">loading…</span>
       <span class="badge quiet" id="asof-badge">—</span>
     </div>
   </header>
@@ -24,6 +24,9 @@
   <main>
     <!-- Every figure here is filled from window.RADAR by renderKpis() in app.js. -->
     <section class="kpis" id="kpis" aria-label="Snapshot, coverage and validation figures"></section>
+
+    <!-- Every cell here is computed at runtime from window.RADAR by boardIntegrity() in model.js. -->
+    <section class="integrity" id="integrity" aria-label="Board integrity checks"></section>
 
     <section class="controls" aria-label="Sort and filter">
       <label>Sort:
@@ -34,6 +37,8 @@
           <option value="age">age ▾</option>
           <option value="name">name ▾</option>
           <option value="rank">rank ▾</option>
+          <option value="odds">launch odds ▾</option>
+          <option value="verdict">verdict ▾</option>
         </select>
       </label>
       <label>Filter:
@@ -53,7 +58,8 @@
             <tr>
               <th class="num">#</th><th>Protocol</th><th>Sector</th><th>Chains</th>
               <th class="num">TVL</th><th class="num">7d</th><th class="num">Age</th>
-              <th class="num">Implied value</th>
+              <th class="num">Launch odds (30d)</th><th class="num">Implied value</th>
+              <th class="num">Verdict</th>
             </tr>
           </thead>
           <tbody id="board-body"></tbody>

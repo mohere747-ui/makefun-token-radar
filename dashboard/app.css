@@ -37,6 +37,18 @@ h1 { font-size: 22px; margin: 0; letter-spacing: .2px; }
 .kpi .kpi-value { display: block; color: var(--text); font-size: 25px; font-weight: 700;
   line-height: 1.15; font-variant-numeric: tabular-nums; white-space: nowrap; }
 .kpi.wide .kpi-value { color: var(--accent); }
+/* Integrity strip: seven runtime checks, compact but legible. */
+.integrity { display: flex; align-items: stretch; flex-wrap: wrap; gap: 8px; margin: 0 0 14px;
+  background: var(--panel); border: 1px solid var(--line); border-left: 3px solid var(--accent);
+  border-radius: 9px; padding: 9px 12px; }
+.integrity-title { align-self: center; color: var(--accent); font-size: 12px; font-weight: 700;
+  text-transform: uppercase; letter-spacing: .8px; padding-right: 6px; }
+.icell { flex: 1 1 150px; min-width: 140px; border-left: 1px solid var(--line); padding-left: 10px; }
+.icell span { display: block; color: var(--muted); font-size: 10px; text-transform: uppercase; letter-spacing: .4px; }
+.icell strong { display: block; font-size: 15px; font-variant-numeric: tabular-nums; white-space: nowrap; }
+.icell.ok strong { color: #67dfa5; }
+.icell.bad strong { color: #ff8f9c; }
+.icell.mae strong { color: var(--accent-2); }
 main { padding: 18px 28px 36px; max-width: 1720px; margin: 0 auto; }
 .controls { display: flex; align-items: end; gap: 14px; flex-wrap: wrap; padding: 12px 14px; margin-bottom: 14px;
   background: var(--panel); border: 1px solid var(--line); border-radius: 10px; }
@@ -65,6 +77,12 @@ tbody tr.watch { box-shadow: inset 3px 0 var(--accent); }
 .name { color: var(--text); font-weight: 600; }
 .slug { color: var(--muted); font-size: 11px; }
 .value { color: var(--accent); font-weight: 600; }
+td.odds { color: var(--accent-2); font-weight: 600; }
+.verdict { display: inline-block; border-radius: 999px; padding: 1px 8px; font-size: 10px;
+  font-weight: 700; letter-spacing: .5px; }
+.verdict.farm { color: #67dfa5; background: rgba(103,223,165,.12); border: 1px solid #2f7d5c; }
+.verdict.watch { color: var(--warn); background: rgba(255,201,120,.12); border: 1px solid #7a5a24; }
+.verdict.pass { color: var(--muted); background: rgba(147,164,200,.08); border: 1px solid var(--line); }
 .up { color: #67dfa5; } .down { color: #ff8f9c; }
 .footer { padding: 10px 14px; color: var(--muted); font-size: 12px; border-top: 1px solid var(--line); }
 .detail { padding: 16px; max-height: 78vh; overflow: auto; }
@@ -75,6 +93,22 @@ tbody tr.watch { box-shadow: inset 3px 0 var(--accent); }
 .chip { background: var(--panel-2); border: 1px solid var(--line); border-radius: 7px; padding: 7px 9px; }
 .chip span { display: block; color: var(--muted); font-size: 10px; text-transform: uppercase; }
 .chip strong { font-size: 14px; font-variant-numeric: tabular-nums; }
+/* Detail hero: value, launch odds and costed verdict read side by side. */
+.hero { display: grid; grid-template-columns: .9fr 1.25fr 1.5fr; gap: 8px; margin-top: 12px; }
+.hero-cell { background: var(--panel-2); border: 1px solid var(--line); border-radius: 8px;
+  padding: 9px 11px; min-width: 0; }
+.hero-cell span { display: block; color: var(--muted); font-size: 10px; text-transform: uppercase; letter-spacing: .5px; }
+.hero-cell strong { display: block; font-size: 22px; line-height: 1.2; font-variant-numeric: tabular-nums; }
+.hero-cell small { display: block; color: var(--muted); font-size: 10px; line-height: 1.35; margin-top: 3px; }
+.hero .value-cell { border-top: 2px solid var(--accent); }
+.hero .value-cell strong { color: var(--accent); }
+.hero .odds-cell { border-top: 2px solid var(--accent-2); }
+.hero .odds-cell strong { color: var(--accent-2); }
+.hero .verdict-cell { border-top: 2px solid var(--warn); }
+.hero .verdict-cell strong { color: var(--warn); }
+.hero .verdict-cell.farm strong { color: #67dfa5; }
+.hero .verdict-cell.pass strong { color: var(--muted); }
+.odds-note { margin: 7px 0 0; font-size: 11px; }
 .panel { background: #0a132b; border: 1px solid var(--line); border-left: 3px solid var(--accent-2); border-radius: 7px; padding: 10px 12px; }
 .panel div { display: flex; justify-content: space-between; gap: 10px; padding: 2px 0; }
 .panel span { color: var(--muted); }

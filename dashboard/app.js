@@ -13,9 +13,16 @@
   var selected = null;
 
   if (!radar || !Array.isArray(radar.rows)) {
-    body.innerHTML = '<tr><td colspan="8">No radar data found. Run the entrypoint to emit data.js.</td></tr>';
+    body.innerHTML = '<tr><td colspan="10">No radar data found. Run the entrypoint to emit data.js.</td></tr>';
     return;
   }
+  document.title = 'Token Launch Radar · ' + radar.model_version;
+
+  // Compute once per page load; the board, the detail view and the sorts all read these.
+  radar.rows.forEach(function (r) {
+    r._odds = launchOdds(radar, r);
+    r._verdict = farmVerdict(r);
+  });
 
   /** KPI strip: nine large figures, all read from the generated radar object. */
   function renderKpis() {
@@ -38,7 +45,26 @@
         esc(item[0]) + '</span><span class="kpi-value">' + esc(item[1]) + '</span></div>';
     }).join('');
   }
+
+  /** Integrity strip: seven checks computed at runtime by boardIntegrity(). */
+  function renderIntegrity() {
+    var i = boardIntegrity(radar);
+    var cells = [
+      ['Board rows', String(i.rows), ''],
+      ['Ranks sequential', (i.ranksOk ? 'YES · ' : 'NO · ') + i.ranks, i.ranksOk ? 'ok' : 'bad'],
+      ['Watchlist coverage', i.coverage + ' · ' + i.coveragePct, 'ok'],
+      ['Farm steps / row', i.steps, ''],
+      ['Values non-increasing', i.order, i.monotonic ? 'ok' : 'bad'],
+      ['Hold-out LOO MAE', i.loo, 'mae'],
+      ['Walk-forward MAE', i.walk, 'mae'],
+    ];
+    var strip = document.getElementById('integrity');
+    if (strip) strip.innerHTML = '<span class="integrity-title">Integrity</span>' + cells.map(function (cell) {
+      return '<div class="icell ' + cell[2] + '"><span>' + esc(cell[0]) + '</span><strong>' + esc(cell[1]) + '</strong></div>';
+    }).join('');
+  }
   renderKpis();
+  renderIntegrity();
   if (typeof renderModelNote === 'function') renderModelNote(radar);
 
   document.getElementById('subtitle').textContent =
@@ -90,7 +116,7 @@
     });
     countEl.textContent = rows.length + ' of ' + radar.rows.length + ' rows';
     if (rows.length === 0) {
-      body.innerHTML = '<tr><td colspan="8">No matching protocol.</td></tr>';
+      body.innerHTML = '<tr><td colspan="10">No matching protocol.</td></tr>';
     } else {
       body.innerHTML = rows.map(function (r) {
         var change = r.change_7d;
@@ -104,7 +130,9 @@
           '<td class="num">' + esc(fmtUSD(r.tvl_usd)) + '</td>' +
           '<td class="num ' + cellClass(change) + '">' + esc(fmtPct(change)) + '</td>' +
           '<td class="num">' + (r.age_days === null ? '—' : r.age_days + 'd') + '</td>' +
-          '<td class="num value">' + esc(fmtUSD(r.implied_value_usd)) + '</td></tr>';
+          '<td class="num odds" title="' + esc(r._odds.caption) + '">' + esc(r._odds.pct) + '</td>' +
+          '<td class="num value">' + esc(fmtUSD(r.implied_value_usd)) + '</td>' +
+          '<td class="num"><span class="verdict ' + r._verdict.kind + '">' + r._verdict.label + '</span></td></tr>';
       }).join('');
     }
     if (rows.length > 0 && rows.some(function (r) { return r.slug === selected; })) {
@@ -130,13 +158,24 @@
     var v = radar.validation || {};
     var ageTrial = (v.trials || []).filter(function (t) { return t.family === 'age'; })[0];
     var hold = Math.round((r.hours - 3) / 24);
+    var hero =
+      '<div class="hero">' +
+      '<div class="hero-cell value-cell"><span>Implied value</span><strong>' +
+      esc(fmtUSD(r.implied_value_usd)) + '</strong></div>' +
+      '<div class="hero-cell odds-cell"><span>Launch odds · next 30 days</span><strong>' +
+      esc(r._odds.pct) + '</strong><small>' + esc(r._odds.caption) + '</small></div>' +
+      '<div class="hero-cell verdict-cell ' + r._verdict.kind + '"><span>Costed farm verdict</span><strong>' +
+      r._verdict.label + '</strong><small>' + esc(r._verdict.words) + '</small></div>' +
+      '</div>';
+    var oddsNote = '<p class="note odds-note">Launch odds are an empirical prior from this snapshot’s dated ' +
+      'labelled tokens — not a price forecast and not a promise that a token will be issued.</p>';
     var chips = [
-      chip('Implied value', fmtUSD(r.implied_value_usd)),
       chip('TVL', fmtUSD(r.tvl_usd)),
       chip('7d change', fmtPct(r.change_7d)),
       chip('Age', r.age_days === null ? 'unknown' : r.age_days + ' days'),
       chip('Min capital', '$' + minCapital(r.tvl_usd)),
       chip('Hold', hold + ' days'),
+      chip('All-in cost', fmtUSD(r.cost_usd)),
       chip('Cost / hour', '$' + Number(r.cost_per_hour_usd).toFixed(2)),
       chip('Fitted log10', Number(e.predicted_log10_mcap).toFixed(4)),
     ].join('');
@@ -145,6 +184,7 @@
       '<h2><span class="rank">#' + r.rank + '</span>' + esc(r.slug) + '</h2>' +
       '<p class="note">' + esc(r.name) + ' · ' + esc(r.category || 'unclassified') +
       ' · ' + esc((r.chains || []).join(', ')) + '</p>' +
+      hero + oddsNote +
       '<div class="chips">' + chips + '</div>' +
       '<h3>Why this value</h3><p>' + esc(r.rationale) + '</p>' +
       '<p class="note">' + esc(fmtUSD(e.tvl_usd)) + ' TVL · ' +

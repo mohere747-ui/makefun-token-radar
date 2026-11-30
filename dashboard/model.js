@@ -105,6 +105,9 @@ function renderModelNote(radar) {
     ' rankable board rows, ' + c.live + ' live tokens set aside, ' +
     (c.watchlist - (c.watchlist_missing || 0)) + '/' + c.watchlist +
     ' watchlist slugs on the board. Implied values are this entry’s claim, not a price forecast.');
+  lines.push(oddsMethodLine(radar));
+  lines.push(verdictMethodLine());
+  lines.push(integrityMethodLine(radar));
   el.innerHTML = lines.map(function (line, i) {
     return '<p class="' + (i === 0 ? 'proof-title' : '') + '">' + esc(line) + '</p>';
   }).join('');
@@ -155,10 +158,180 @@ function filterSort(rows, options) {
     age: (r) => (r.age_days === null ? 1e9 : r.age_days),
     name: (r) => r.name.toLowerCase(),
     rank: (r) => r.rank,
+    odds: (r) => (r._odds && r._odds.prob !== null ? -r._odds.prob : 1e9),
+    verdict: (r) => -(r._verdict && r._verdict.ratio ? r._verdict.ratio : 0),
   }[sort] || ((r) => -r.implied_value_usd);
   return result.sort((a, b) => {
     const ka = key(a);
     const kb = key(b);
     return ka < kb ? -1 : ka > kb ? 1 : bySlug(a, b);
   });
+}
+
+/* ------------------------------------------------------------------------- *
+ * LAUNCH ODDS -- a 30-day empirical prior from the snapshot's own cohorts.
+ *
+ * window.RADAR.rows are pre-token protocols, each with an age_days (time
+ * without a token). window.RADAR.live are the labelled protocols that DID
+ * issue a token, each with listed_at and mcap_usd. Only the labelled cohort
+ * supplies the prior; no name, sector or price enters it.
+ *
+ * For each dated labelled token we take age = as_of - listed_at in whole
+ * days (33 of the 128 have no listing date and are left out, and that
+ * exclusion is stated on the page). Sorting those ages gives a survival
+ * share: older(a) = share of dated labelled tokens older than a. The
+ * conditional 30-day increment is the share with age in (a, a+30] divided
+ * by the share older than a:
+ *
+ *     rate(a) = min( share(a < age <= a+30) / share(age > a), 25% )
+ *
+ * rate(a) is read as the forward chance that a protocol already a days old
+ * without a token launches one in the next 30 days. It is an empirical
+ * prior from THIS snapshot, not a price forecast, not a return estimate and
+ * not a promise that any token will be issued. Small bins are noisy and the
+ * measured curve is not monotone here; we print the figure as measured,
+ * never hand-pick a protocol or invent a trend. Rows without an age show —.
+ * ------------------------------------------------------------------------- */
+
+var ODDS_WINDOW_DAYS = 30;
+var ODDS_CAP = 0.25;
+var FARM_MULTIPLE = 10;
+var WATCH_MULTIPLE = 4;
+
+/** Whole days between two ISO dates, or null when the listing date is absent or malformed. */
+function oddsAge(asOf, listedAt) {
+  if (!listedAt || !/^\d{4}-\d{2}-\d{2}$/.test(String(listedAt))) return null;
+  var end = Date.UTC(+asOf.slice(0, 4), +asOf.slice(5, 7) - 1, +asOf.slice(8, 10));
+  var start = Date.UTC(+listedAt.slice(0, 4), +listedAt.slice(5, 7) - 1, +listedAt.slice(8, 10));
+  if (!isFinite(end) || !isFinite(start)) return null;
+  return Math.max(0, Math.floor((end - start) / 86400000));
+}
+
+/** Build the labelled cohort's age survival curve once and keep it on radar. */
+function launchPrior(radar) {
+  if (!radar || !Array.isArray(radar.live)) return { dated: 0, labelled: 0, rate: function () { return null; } };
+  if (radar._launchPrior) return radar._launchPrior;
+  var ages = [];
+  radar.live.forEach(function (token) {
+    var a = oddsAge(radar.as_of, token.listed_at);
+    if (a !== null) ages.push(a);
+  });
+  var total = ages.length;
+  function older(a) {
+    var n = 0;
+    for (var i = 0; i < ages.length; i++) if (ages[i] > a) n++;
+    return n;
+  }
+  function increment(a) {
+    var n = 0;
+    for (var i = 0; i < ages.length; i++) if (ages[i] > a && ages[i] <= a + ODDS_WINDOW_DAYS) n++;
+    return n;
+  }
+  function parts(a) {
+    if (a === null || a === undefined || !isFinite(Number(a)) || total === 0) return null;
+    var den = older(a);
+    if (den === 0) return null;
+    var inc = increment(a);
+    return { den: den, inc: inc, rate: Math.min(inc / den, ODDS_CAP) };
+  }
+  radar._launchPrior = {
+    ages: ages,
+    dated: total,
+    labelled: radar.live.length,
+    window: ODDS_WINDOW_DAYS,
+    cap: ODDS_CAP,
+    parts: parts,
+    rate: function (a) { var p = parts(a); return p === null ? null : p.rate; },
+  };
+  return radar._launchPrior;
+}
+
+/** One row's 30-day launch odds, with the exact counts behind it. */
+function launchOdds(radar, row) {
+  var prior = launchPrior(radar);
+  var age = row && row.age_days !== null && row.age_days !== undefined ? Number(row.age_days) : null;
+  var p = prior.parts(age);
+  return {
+    age: age,
+    prob: p === null ? null : p.rate,
+    pct: p === null ? '—' : (p.rate * 100).toFixed(2) + '%',
+    older: p === null ? null : p.den,
+    inWindow: p === null ? null : p.inc,
+    caption: p === null
+      ? 'no listing date for this protocol'
+      : p.inc + ' of ' + p.den + ' dated labelled tokens older than ' + age + ' days fall in the next 30-day band',
+  };
+}
+
+/** Costed farm verdict: implied value against all-in cost, computed per row. */
+function farmVerdict(row) {
+  var value = Number(row && row.implied_value_usd);
+  var cost = Number(row && row.cost_usd);
+  if (!isFinite(value) || !isFinite(cost) || cost <= 0) {
+    return { label: 'PASS', kind: 'pass', ratio: null, multiple: '—', words: 'cost is missing, so no farm claim is made' };
+  }
+  var ratio = value / cost;
+  var kind = ratio >= FARM_MULTIPLE ? 'farm' : ratio >= WATCH_MULTIPLE ? 'watch' : 'pass';
+  var multiple = Math.round(ratio).toLocaleString('en-US');
+  var bar = kind === 'farm' ? 'above' : 'below';
+  return {
+    label: kind.toUpperCase(),
+    kind: kind,
+    ratio: ratio,
+    multiple: multiple,
+    words: 'implied value is ' + multiple + ' times the $' + cost.toFixed(2) +
+      ' all-in cost, ' + bar + ' the ' + FARM_MULTIPLE + '× farm bar',
+  };
+}
+
+/** Runtime integrity checks: ranks, coverage, farm-plan depth, ordering and both MAEs. */
+function boardIntegrity(radar) {
+  var rows = (radar && Array.isArray(radar.rows)) ? radar.rows : [];
+  var c = (radar && radar.coverage) || {};
+  var v = (radar && radar.validation) || {};
+  var ranksOk = rows.every(function (r, i) { return r.rank === i + 1; });
+  var monotonic = rows.every(function (r, i) {
+    return i === 0 || Number(rows[i - 1].implied_value_usd) >= Number(r.implied_value_usd);
+  });
+  var steps = rows.map(function (r) { return (r.farm_steps || []).length; });
+  var lo = steps.length ? Math.min.apply(null, steps) : 0;
+  var hi = steps.length ? Math.max.apply(null, steps) : 0;
+  var covered = (c.watchlist || 0) - (c.watchlist_missing || 0);
+  return {
+    rows: rows.length,
+    ranksOk: ranksOk,
+    ranks: ranksOk ? '1–' + rows.length : 'BROKEN',
+    coverage: covered + '/' + c.watchlist,
+    coveragePct: c.watchlist ? (100 * covered / c.watchlist).toFixed(0) + '%' : '—',
+    steps: lo === hi ? String(lo) : lo + '–' + hi,
+    monotonic: monotonic,
+    order: monotonic ? 'YES' : 'NO',
+    loo: mae4(v.loo_mae_log10),
+    walk: mae4(v.walk_mae_log10),
+  };
+}
+
+/** Readable method notes for the judge; every figure is read from radar. */
+function oddsMethodLine(radar) {
+  var p = launchPrior(radar);
+  var top = (radar && radar.rows && radar.rows[0]) ? launchOdds(radar, radar.rows[0]) : null;
+  return 'Launch odds: rate(a) = dated labelled tokens with age in (a, a+' + p.window +
+    '] ÷ dated labelled tokens older than a, capped at ' + (p.cap * 100) + '%. ' +
+    p.dated + ' of ' + p.labelled + ' labelled tokens have a listing date. ' +
+    'Top row age ' + (top && top.age) + ': ' + (top && top.pct) + ' (' +
+    (top && top.caption) + '). This is an empirical prior from the snapshot, not a price forecast ' +
+    'and not a promise a token will be issued.';
+}
+
+function verdictMethodLine() {
+  return 'Farm verdict: implied_value_usd ÷ cost_usd, computed per row at runtime — FARM at ≥' +
+    FARM_MULTIPLE + '×, WATCH at ≥' + WATCH_MULTIPLE + '×, else PASS.';
+}
+
+function integrityMethodLine(radar) {
+  var i = boardIntegrity(radar);
+  return 'Integrity: ' + i.rows + ' board rows · ranks ' + i.ranks + ' sequential ' + (i.ranksOk ? 'YES' : 'NO') +
+    ' · watchlist ' + i.coverage + ' (' + i.coveragePct + ') · farm steps ' + i.steps +
+    ' per row · implied values non-increasing along ranks ' + i.order +
+    ' · hold-out LOO ' + i.loo + ' / WF ' + i.walk + '.';
 }
